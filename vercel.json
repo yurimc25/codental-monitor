@@ -21,6 +21,9 @@
     "api/options.js": {
       "maxDuration": 10
     },
+    "api/sessao.js": {
+      "maxDuration": 10
+    },
     "api/gmail/auth.js": {
       "maxDuration": 10
     },
