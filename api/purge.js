@@ -8,21 +8,12 @@
 import crypto from 'crypto';
 import { cors } from '../lib/cors.js';
 import { db } from '../lib/db.js';
+import { codentalFetch } from '../lib/codental.js';
 
 export const config = { maxDuration: 300 };
 
 const APP_BASE  = 'https://app.codental.com.br';
-const LOGIN_URL = 'https://app.codental.com.br/login';
-
-// ─── SESSION ──────────────────────────────────────────────────────────────────
-async function sess() {
-    const { db } = await import('../lib/db.js');
-    const col = (await db()).collection('settings');
-    const doc = await col.findOne({ _id: 'codental_session' });
-    if (!doc?.cookie || !doc?.csrf) throw new Error('Sem sessão no banco — rode o refresh-session.js');
-    console.log('✅ Session OK para purge (do banco)');
-    return { cookie: doc.cookie, csrf: doc.csrf };
-}
+// Sessão: sempre a do navegador mestre (Mongo `sessoes_navegador`), via codentalFetch — nunca faz login.
 
 // ─── HANDLER ──────────────────────────────────────────────────────────────────
 export default async function handler(req, res) {
@@ -185,10 +176,9 @@ async function purgePatient(patientId, patientName, filenames) {
 
 // ─── LISTAR UPLOADS DO PACIENTE VIA HTML ─────────────────────────────────────
 async function listUploadsFromPage(patientId) {
-    const s   = await sess();
-    const res = await fetch(`${APP_BASE}/patients/${patientId}/uploads`, {
+    const res = await codentalFetch(`${APP_BASE}/patients/${patientId}/uploads`, s => ({
         headers: { 'Cookie': s.cookie, 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36', 'Accept': 'text/html' },
-    });
+    }));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const html = await res.text();
 
@@ -211,9 +201,8 @@ async function listUploadsFromPage(patientId) {
 
 // ─── DELETAR (POST _method=delete, Rails Turbo) ───────────────────────────────
 async function deleteUpload(patientId, uploadId) {
-    const s   = await sess();
     const url = `${APP_BASE}/patients/${patientId}/uploads/${uploadId}`;
-    const r   = await fetch(url, {
+    const r   = await codentalFetch(url, s => ({
         method: 'POST',
         headers: {
             'Content-Type':       'application/x-www-form-urlencoded;charset=UTF-8',
@@ -227,7 +216,7 @@ async function deleteUpload(patientId, uploadId) {
             'User-Agent':         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
         },
         body: new URLSearchParams({ _method: 'delete', authenticity_token: s.csrf }).toString(),
-    });
+    }));
     if (!r.ok && r.status !== 302 && r.status !== 204) {
         throw new Error(`HTTP ${r.status}`);
     }

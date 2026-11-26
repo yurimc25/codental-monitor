@@ -8,23 +8,17 @@
 
 import { db } from '../lib/db.js';
 import { cors } from '../lib/cors.js';
-import { uploadFile, searchPatients, saveSessionToPool, accountForEstablishment } from '../lib/codental.js';
+import { uploadFile, searchPatients, codentalFetch, loadMainSession } from '../lib/codental.js';
+import { AVISO_SESSAO_EXPIRADA, getSessao } from '../lib/sessao.js';
 import { downloadAttachment, getMessage, getHeaders, getAttachments, findPhoneInContacts, markAsRead } from '../lib/gmail.js';
 import { ObjectId } from 'mongodb';
 
 export const config = { maxDuration: 300 };
 
 const APP_BASE  = 'https://app.codental.com.br';
-const LOGIN_URL = 'https://app.codental.com.br/login';
 import crypto from 'crypto';
 
-// ─── SESSION (lê do banco — renovada pelo GitHub Actions) ─────────────────────
-async function sess() {
-    const { loadMainSession } = await import('../lib/codental.js');
-    const s = await loadMainSession();
-    if (!s) throw new Error('Nenhuma sessão válida do Codental no banco — abra o Codental no Chrome com a extensão ou rode refresh-session-local.ps1');
-    return s;
-}
+// Sessão: sempre a do navegador mestre (Mongo `sessoes_navegador`), via codentalFetch — nunca faz login.
 
 // ─── HANDLER ──────────────────────────────────────────────────────────────────
 // ─── UPLOAD DOS ANEXOS PARA UM LOG ────────────────────────────────────────────
@@ -93,25 +87,45 @@ export default async function handler(req, res) {
     const _validKeys = new Set([process.env.API_KEY, 'Deuse10', '@Deuse10'].filter(Boolean));
     if (!_validKeys.has(key)) return res.status(401).json({ error: 'Não autorizado' });
 
-    // ── POST action=codental_session: sessão enviada pela extensão do Chrome (login real, com Turnstile) ──
+    // ── POST action=codental_session: antes recebia a sessão capturada pelas extensões. Agora a única sessão é a do
+    //    navegador mestre (VPS), então recusa sem gravar nada.
     if (req.method === 'POST' && req.body?.action === 'codental_session') {
-        const cookie = String(req.body.cookie || '').trim(), csrf = String(req.body.csrf || '').trim();
-        const device = String(req.body.device || 'chrome').replace(/[^\w.-]/g, '').slice(0, 24) || 'chrome';
-        // A extensão marca account:'old' quando a sessão é da conta antiga (outro usuário do Codental)
-        const account = req.body.account === 'old' ? 'old' : accountForEstablishment(req.body.establishment);
-        const r = await saveSessionToPool(account, `ext-${device}`, { cookie, csrf });
-        return res.status(r.ok ? 200 : 422).json({ ...r, account });
+        return res.status(410).json({ ok: false, error: 'Sessão do Codental agora vem só do navegador mestre (VPS).' });
     }
 
-    // ── POST action=codental_session_get: entrega ao Sistema de Gestão a sessão do pool que está logada agora ──
+    // ── POST action=codental_session_get: entrega ao Sistema de Gestão a sessão do navegador mestre ──
     // Só com a chave real (env API_KEY), nunca com as chaves fixas do código: a resposta é um cookie de login.
     if (req.method === 'POST' && req.body?.action === 'codental_session_get') {
         if (!process.env.API_KEY || key !== process.env.API_KEY) return res.status(403).json({ error: 'Use a chave API_KEY para buscar a sessão.' });
-        const { loadMainSession } = await import('../lib/codental.js');
-        const s = await loadMainSession();
-        if (!s) return res.status(404).json({ ok: false, error: 'Nenhuma sessão do Codental logada no pool.' });
         res.setHeader('Cache-Control', 'no-store');
-        return res.status(200).json({ ok: true, cookie: s.cookie, csrf: s.csrf });
+        try {
+            const s = await loadMainSession();
+            return res.status(200).json({ ok: true, cookie: s.cookie, csrf: s.csrf });
+        } catch (err) {
+            return res.status(503).json({ ok: false, error: err.name === 'SessaoExpiradaError' ? AVISO_SESSAO_EXPIRADA : err.message });
+        }
+    }
+
+    // ── POST action=sessao_get {sistema: codental|doctoralia}: sessão do navegador mestre para o Sistema de Gestão (PHP,
+    //    sem acesso ao Mongo). Mesma regra da chave: só a API_KEY real. Codental vai com o CSRF já lido da página.
+    if (req.method === 'POST' && req.body?.action === 'sessao_get') {
+        if (!process.env.API_KEY || key !== process.env.API_KEY) return res.status(403).json({ error: 'Use a chave API_KEY para buscar a sessão.' });
+        res.setHeader('Cache-Control', 'no-store');
+        const sistema = String(req.body.sistema || '');
+        try {
+            if (sistema === 'codental') {
+                const s = await loadMainSession();
+                return res.status(200).json({ ok: true, sistema, cookie: s.cookie, csrf: s.csrf });
+            }
+            if (sistema === 'doctoralia') {
+                const s = await getSessao('doctoralia', { force: req.body.force === true });
+                return res.status(200).json({ ok: true, sistema, token: s.token });
+            }
+            return res.status(400).json({ ok: false, error: 'sistema deve ser codental ou doctoralia' });
+        } catch (err) {
+            if (err.name === 'SessaoExpiradaError') return res.status(503).json({ ok: false, sistema, error: AVISO_SESSAO_EXPIRADA });
+            return res.status(500).json({ ok: false, sistema, error: err.message });
+        }
     }
 
     const col = (await db()).collection('email_logs');
@@ -410,7 +424,6 @@ export default async function handler(req, res) {
     // ── CREATE ────────────────────────────────────────────────────────────────
     if (action === 'create') {
         if (!patient_name) return res.status(400).json({ error: 'patient_name obrigatório' });
-        const s = await sess();
 
         // Busca telefone e CPF nos contatos do Google se não informados manualmente
         let resolvedPhone = patient_phone || null;
@@ -430,9 +443,8 @@ export default async function handler(req, res) {
         const resolvedCPF = patient_cpf || contactCPF || log.cpf_extracted || log.pending_suggestion?.cpf || null;
         if (resolvedCPF) console.log(`📋 CPF para criar paciente: ${resolvedCPF}`);
 
-        // Cria paciente no Codental
+        // Cria paciente no Codental (authenticity_token entra no build, com o CSRF da sessão do mestre)
         const body = new URLSearchParams();
-        body.append('authenticity_token', s.csrf);
         body.append('patient[full_name]', patient_name);
         if (resolvedPhone) {
             body.append('patient[cellphone_formated]', resolvedPhone);
@@ -443,7 +455,7 @@ export default async function handler(req, res) {
             body.append('patient[cpf]', resolvedCPF.replace(/\D/g, ''));
         }
 
-        const cr = await fetch(`${APP_BASE}/patients`, {
+        const cr = await codentalFetch(`${APP_BASE}/patients`, s => ({
             method: 'POST',
             redirect: 'manual',
             headers: {
@@ -456,8 +468,8 @@ export default async function handler(req, res) {
                 'Referer': `${APP_BASE}/patients/new`,
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
             },
-            body: body.toString(),
-        });
+            body: new URLSearchParams([['authenticity_token', s.csrf], ...body]).toString(),
+        }));
 
         console.log(`🏥 Criar paciente: HTTP ${cr.status}, Location: ${cr.headers.get('location') || 'none'}`);
 

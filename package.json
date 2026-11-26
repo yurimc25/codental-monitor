@@ -5,8 +5,7 @@
   "description": "Monitor Gmail → Upload automático Codental",
   "dependencies": {
     "googleapis": "^140.0.0",
-    "mongodb": "^6.21.0",
-    "playwright": "^1.58.2"
+    "mongodb": "^6.21.0"
   },
   "engines": {
     "node": ">=20"

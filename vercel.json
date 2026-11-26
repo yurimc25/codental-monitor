@@ -48,7 +48,7 @@
         },
         {
           "key": "Access-Control-Allow-Headers",
-          "value": "x-api-key, Content-Type, Authorization"
+          "value": "x-api-key, X-Internal-Key, Content-Type, Authorization"
         },
         {
           "key": "Access-Control-Max-Age",
