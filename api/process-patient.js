@@ -25,7 +25,10 @@ export default async function handler(req, res) {
     const includeRead = req.body?.include_read !== false;
 
     try {
-        const result = await processByPatientName(name.trim(), { days, includeRead });
+        // patient_id: id do prontuário aberto no Codental (botão "Verificar Gmail" da extensão)
+        const pid = String(req.body?.patient_id ?? '').trim();
+        if (pid && !/^\d{1,12}$/.test(pid)) return res.status(400).json({ ok: false, error: 'patient_id inválido.' });
+        const result = await processByPatientName(name.trim(), { days, includeRead, patientId: pid || null });
         const status = result.ok ? 200 : (result.reason === 'patient_not_found' ? 404 : 400);
         return res.status(status).json(result);
     } catch (err) {
