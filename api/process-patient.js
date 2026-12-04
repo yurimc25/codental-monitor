@@ -21,7 +21,8 @@ export default async function handler(req, res) {
         return res.status(400).json({ ok: false, error: 'Campo "name" é obrigatório.' });
     }
 
-    const days = Math.min(parseInt(req.body?.days) || 365, 3650);
+    // Botão do prontuário: procura em até 10 anos (exames antigos, ex.: radiografias de 2025 para tratamento em 2026)
+    const days = Math.min(parseInt(req.body?.days) || 3650, 3650);
     const includeRead = req.body?.include_read !== false;
 
     try {
