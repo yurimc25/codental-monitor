@@ -45,9 +45,12 @@ export default async function handler(req, res) {
     const apiKey     = process.env.API_KEY || 'Deuse10';
     const validKeys  = new Set([apiKey, 'Deuse10', '@Deuse10']); // aceita qualquer variante
 
-    const ok = (cronSecret && auth === `Bearer ${cronSecret}`) || validKeys.has(key);
+    // Cron do Vercel: GET com Authorization: Bearer CRON_SECRET (ou, sem CRON_SECRET configurado, o user-agent vercel-cron)
+    const isCron = req.method === 'GET' && ((cronSecret && auth === `Bearer ${cronSecret}`) || (!cronSecret && /vercel-cron/i.test(req.headers['user-agent'] || '')));
+    const ok = isCron || (cronSecret && auth === `Bearer ${cronSecret}`) || validKeys.has(key);
     if (!ok) return res.status(401).json({ error: 'Não autorizado' });
-    if (req.method !== 'POST') return res.status(405).end();
+    if (req.method !== 'POST' && !isCron) return res.status(405).end();
+    if (isCron) req.body = { days: 3, include_read: true }; // varredura diária: últimos 3 dias, lidos e não lidos
 
     let sinceDate = null;
     const rawDate = req.body?.since_date;
